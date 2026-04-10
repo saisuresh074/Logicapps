@@ -1,0 +1,40 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "storageAccountName": {
+      "value": "YOUR_STORAGE_ACCOUNT_NAME"
+    },
+    "storageAccountKey": {
+      "reference": {
+        "keyVault": {
+          "id": "/subscriptions/YOUR_SUB_ID/resourceGroups/YOUR_RG/providers/Microsoft.KeyVault/vaults/YOUR_KEYVAULT"
+        },
+        "secretName": "storage-account-key"
+      }
+    },
+    "queueName": {
+      "value": "variant-processing-queue"
+    },
+    "deadLetterQueueName": {
+      "value": "variant-deadletter-queue"
+    },
+    "variantCreationApiUrl": {
+      "value": "https://YOUR_API_BASE_URL"
+    },
+    "variantValueCreationApiUrl": {
+      "value": "https://YOUR_API_BASE_URL"
+    },
+    "apiKey": {
+      "reference": {
+        "keyVault": {
+          "id": "/subscriptions/YOUR_SUB_ID/resourceGroups/YOUR_RG/providers/Microsoft.KeyVault/vaults/YOUR_KEYVAULT"
+        },
+        "secretName": "variant-api-key"
+      }
+    },
+    "queuePollIntervalSeconds": {
+      "value": 30
+    }
+  }
+}
