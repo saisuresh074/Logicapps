@@ -1,6 +1,7 @@
 {
   "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
   "contentVersion": "1.0.0.0",
+
   "parameters": {
     "logicAppName": {
       "type": "string",
@@ -23,31 +24,32 @@
       "type": "string",
       "defaultValue": "variant-processing-queue"
     },
-    "deadLetterQueueName": {
-      "type": "string",
-      "defaultValue": "variant-deadletter-queue"
-    },
     "variantCreationApiUrl": {
       "type": "string",
-      "metadata": { "description": "Base URL for Variant Creation API" }
+      "metadata": { "description": "Base URL for Variant Creation API  e.g. https://api.example.com" }
     },
     "variantValueCreationApiUrl": {
       "type": "string",
       "metadata": { "description": "Base URL for Variant Value Creation API" }
     },
+    "dbPatchApiUrl": {
+      "type": "string",
+      "metadata": { "description": "Base URL for DB PATCH API  e.g. https://api.example.com" }
+    },
     "apiKey": {
       "type": "securestring",
-      "metadata": { "description": "API Key for backend services" }
+      "metadata": { "description": "API Key for all backend services" }
     },
     "queuePollIntervalSeconds": {
       "type": "int",
-      "defaultValue": 30,
-      "metadata": { "description": "Frequency in seconds to poll the queue" }
+      "defaultValue": 30
     }
   },
+
   "variables": {
     "azureQueueConnectionName": "azurequeues-processor-conn"
   },
+
   "resources": [
     {
       "type": "Microsoft.Web/connections",
@@ -65,6 +67,7 @@
         }
       }
     },
+
     {
       "type": "Microsoft.Logic/workflows",
       "apiVersion": "2019-05-01",
@@ -78,27 +81,16 @@
         "definition": {
           "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
           "contentVersion": "1.0.0.0",
+
           "parameters": {
-            "$connections": {
-              "defaultValue": {},
-              "type": "Object"
-            },
-            "variantCreationApiUrl": {
-              "type": "string"
-            },
-            "variantValueCreationApiUrl": {
-              "type": "string"
-            },
-            "apiKey": {
-              "type": "securestring"
-            },
-            "queueName": {
-              "type": "string"
-            },
-            "deadLetterQueueName": {
-              "type": "string"
-            }
+            "$connections":               { "defaultValue": {}, "type": "Object" },
+            "variantCreationApiUrl":      { "type": "string" },
+            "variantValueCreationApiUrl": { "type": "string" },
+            "dbPatchApiUrl":              { "type": "string" },
+            "apiKey":                     { "type": "securestring" },
+            "queueName":                  { "type": "string" }
           },
+
           "triggers": {
             "Queue_Trigger_Poll": {
               "type": "ApiConnection",
@@ -108,69 +100,62 @@
               },
               "inputs": {
                 "host": {
-                  "connection": {
-                    "name": "@parameters('$connections')['azurequeues']['connectionId']"
-                  }
+                  "connection": { "name": "@parameters('$connections')['azurequeues']['connectionId']" }
                 },
                 "method": "get",
-                "path": "/v2/storageAccounts/@{encodeURIComponent(encodeURIComponent('AccountNameFromSettings'))}/queues/@{encodeURIComponent('variant-processing-queue')}/message_trigger"
+                "path": "/v2/storageAccounts/@{encodeURIComponent(encodeURIComponent(parameters('storageAccountName')))}/queues/@{encodeURIComponent(parameters('queueName'))}/message_trigger"
               }
             }
           },
+
           "actions": {
-            "Initialize_FamilyVariantId_Variable": {
+
+            "Initialize_FamilyVariantId": {
               "type": "InitializeVariable",
               "runAfter": {},
               "inputs": {
-                "variables": [
-                  {
-                    "name": "familyVariantId",
-                    "type": "string",
-                    "value": ""
-                  }
-                ]
+                "variables": [{ "name": "familyVariantId", "type": "string", "value": "" }]
               }
             },
-            "Initialize_ProcessingErrors_Variable": {
+
+            "Initialize_FeatureErrors": {
               "type": "InitializeVariable",
-              "runAfter": {
-                "Initialize_FamilyVariantId_Variable": ["Succeeded"]
-              },
+              "runAfter": { "Initialize_FamilyVariantId": ["Succeeded"] },
               "inputs": {
-                "variables": [
-                  {
-                    "name": "processingErrors",
-                    "type": "array",
-                    "value": []
-                  }
-                ]
+                "variables": [{ "name": "featureErrors", "type": "array", "value": [] }]
               }
             },
+
+            "Initialize_SuccessCount": {
+              "type": "InitializeVariable",
+              "runAfter": { "Initialize_FeatureErrors": ["Succeeded"] },
+              "inputs": {
+                "variables": [{ "name": "successCount", "type": "integer", "value": 0 }]
+              }
+            },
+
             "Decode_Queue_Message": {
               "type": "Compose",
-              "runAfter": {
-                "Initialize_ProcessingErrors_Variable": ["Succeeded"]
-              },
+              "runAfter": { "Initialize_SuccessCount": ["Succeeded"] },
               "inputs": "@base64ToString(triggerBody()?['MessageText'])"
             },
-            "Parse_Queue_Message_JSON": {
+
+            "Parse_Queue_Message": {
               "type": "ParseJson",
-              "runAfter": {
-                "Decode_Queue_Message": ["Succeeded"]
-              },
+              "runAfter": { "Decode_Queue_Message": ["Succeeded"] },
               "inputs": {
                 "content": "@outputs('Decode_Queue_Message')",
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "family_id": { "type": "string" },
+                    "family_id":          { "type": "string" },
                     "description_family": { "type": "string" },
                     "features": {
                       "type": "array",
                       "items": {
                         "type": "object",
                         "properties": {
-                          "feature_code": { "type": "string" },
+                          "feature_code":        { "type": "string" },
                           "description_feature": { "type": "string" }
                         }
                       }
@@ -181,227 +166,243 @@
               }
             },
 
-            "API_Call_1_Variant_Creation": {
-              "type": "Http",
-              "runAfter": {
-                "Parse_Queue_Message_JSON": ["Succeeded"]
-              },
-              "inputs": {
-                "method": "POST",
-                "uri": "@{parameters('variantCreationApiUrl')}/variants",
-                "headers": {
-                  "Content-Type": "application/json",
-                  "x-api-key": "@parameters('apiKey')"
-                },
-                "body": {
-                  "family_id": "@body('Parse_Queue_Message_JSON')['family_id']",
-                  "description_family": "@body('Parse_Queue_Message_JSON')['description_family']"
-                }
-              },
-              "retryPolicy": {
-                "type": "exponential",
-                "count": 3,
-                "interval": "PT5S",
-                "minimumInterval": "PT5S",
-                "maximumInterval": "PT1H"
-              }
-            },
-
-            "Parse_Variant_Creation_Response": {
-              "type": "ParseJson",
-              "runAfter": {
-                "API_Call_1_Variant_Creation": ["Succeeded"]
-              },
-              "inputs": {
-                "content": "@body('API_Call_1_Variant_Creation')",
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "family_variant_id": { "type": "string" }
-                  },
-                  "required": ["family_variant_id"]
-                }
-              }
-            },
-
-            "Set_FamilyVariantId": {
-              "type": "SetVariable",
-              "runAfter": {
-                "Parse_Variant_Creation_Response": ["Succeeded"]
-              },
-              "inputs": {
-                "name": "familyVariantId",
-                "value": "@body('Parse_Variant_Creation_Response')['family_variant_id']"
-              }
-            },
-
-            "For_Each_Feature_Create_Variant_Value": {
-              "type": "Foreach",
-              "runAfter": {
-                "Set_FamilyVariantId": ["Succeeded"]
-              },
-              "foreach": "@body('Parse_Queue_Message_JSON')['features']",
-              "runtimeConfiguration": {
-                "concurrency": { "repetitions": 1 }
-              },
+            "Scope_Variant_Creation": {
+              "type": "Scope",
+              "runAfter": { "Parse_Queue_Message": ["Succeeded"] },
               "actions": {
-                "API_Call_2_Variant_Value_Creation": {
+
+                "API_Call_1_Variant_Creation": {
                   "type": "Http",
+                  "runAfter": {},
                   "inputs": {
                     "method": "POST",
-                    "uri": "@{parameters('variantValueCreationApiUrl')}/variant-values",
+                    "uri": "@{parameters('variantCreationApiUrl')}/variants",
                     "headers": {
                       "Content-Type": "application/json",
                       "x-api-key": "@parameters('apiKey')"
                     },
                     "body": {
-                      "feature_code": "@items('For_Each_Feature_Create_Variant_Value')['feature_code']",
-                      "description_feature": "@items('For_Each_Feature_Create_Variant_Value')['description_feature']",
-                      "family_variant_id": "@variables('familyVariantId')"
+                      "family_id":          "@body('Parse_Queue_Message')['family_id']",
+                      "description_family": "@body('Parse_Queue_Message')['description_family']"
                     }
                   },
                   "retryPolicy": {
                     "type": "exponential",
-                    "count": 4,
-                    "interval": "PT10S",
-                    "minimumInterval": "PT10S",
+                    "count": 3,
+                    "interval": "PT5S",
+                    "minimumInterval": "PT5S",
                     "maximumInterval": "PT1H"
                   }
                 },
-                "Check_VariantValue_Response_Status": {
-                  "type": "If",
-                  "runAfter": {
-                    "API_Call_2_Variant_Value_Creation": ["Succeeded", "Failed", "TimedOut"]
-                  },
-                  "expression": {
-                    "and": [
-                      {
-                        "greaterOrEquals": [
-                          "@outputs('API_Call_2_Variant_Value_Creation')['statusCode']",
-                          200
-                        ]
+
+                "Parse_Variant_Creation_Response": {
+                  "type": "ParseJson",
+                  "runAfter": { "API_Call_1_Variant_Creation": ["Succeeded"] },
+                  "inputs": {
+                    "content": "@body('API_Call_1_Variant_Creation')",
+                    "schema": {
+                      "type": "object",
+                      "properties": {
+                        "family_variant_id": { "type": "string" }
                       },
-                      {
-                        "less": [
-                          "@outputs('API_Call_2_Variant_Value_Creation')['statusCode']",
-                          300
-                        ]
-                      }
-                    ]
-                  },
-                  "actions": {
-                    "Log_Feature_Success": {
-                      "type": "Compose",
-                      "inputs": {
-                        "status": "success",
-                        "feature_code": "@items('For_Each_Feature_Create_Variant_Value')['feature_code']",
-                        "family_variant_id": "@variables('familyVariantId')",
-                        "timestamp": "@utcNow()"
-                      }
+                      "required": ["family_variant_id"]
+                    }
+                  }
+                },
+
+                "Set_FamilyVariantId": {
+                  "type": "SetVariable",
+                  "runAfter": { "Parse_Variant_Creation_Response": ["Succeeded"] },
+                  "inputs": {
+                    "name": "familyVariantId",
+                    "value": "@body('Parse_Variant_Creation_Response')['family_variant_id']"
+                  }
+                },
+
+                "PATCH_FamilyVariantId_To_DB": {
+                  "type": "Http",
+                  "runAfter": { "Set_FamilyVariantId": ["Succeeded"] },
+                  "inputs": {
+                    "method": "PATCH",
+                    "uri": "@{parameters('dbPatchApiUrl')}/families/@{body('Parse_Queue_Message')['family_id']}",
+                    "headers": {
+                      "Content-Type": "application/json",
+                      "x-api-key": "@parameters('apiKey')"
+                    },
+                    "body": {
+                      "family_variant_id": "@variables('familyVariantId')",
+                      "updated_at":        "@utcNow()"
                     }
                   },
-                  "else": {
-                    "actions": {
-                      "Compose_Feature_Error": {
-                        "type": "Compose",
-                        "inputs": {
-                          "feature_code": "@items('For_Each_Feature_Create_Variant_Value')['feature_code']",
-                          "family_variant_id": "@variables('familyVariantId')",
-                          "status_code": "@outputs('API_Call_2_Variant_Value_Creation')['statusCode']",
-                          "error": "@body('API_Call_2_Variant_Value_Creation')",
-                          "timestamp": "@utcNow()"
-                        }
-                      },
-                      "Append_Feature_Error": {
-                        "type": "AppendToArrayVariable",
-                        "runAfter": {
-                          "Compose_Feature_Error": ["Succeeded"]
-                        },
-                        "inputs": {
-                          "name": "processingErrors",
-                          "value": "@outputs('Compose_Feature_Error')"
-                        }
-                      }
-                    }
+                  "retryPolicy": {
+                    "type": "exponential",
+                    "count": 3,
+                    "interval": "PT5S",
+                    "minimumInterval": "PT5S",
+                    "maximumInterval": "PT30M"
                   }
                 }
               }
             },
 
-            "Check_Any_Errors_Occurred": {
+            "Check_Variant_Creation_Scope": {
               "type": "If",
-              "runAfter": {
-                "For_Each_Feature_Create_Variant_Value": ["Succeeded", "Failed"]
-              },
+              "runAfter": { "Scope_Variant_Creation": ["Succeeded", "Failed", "TimedOut"] },
               "expression": {
                 "and": [
-                  {
-                    "greater": [
-                      "@length(variables('processingErrors'))",
-                      0
-                    ]
-                  }
+                  { "equals": ["@result('Scope_Variant_Creation')[0]['status']", "Succeeded"] }
                 ]
               },
               "actions": {
-                "Compose_DeadLetter_Payload": {
-                  "type": "Compose",
-                  "inputs": {
-                    "original_message": "@body('Parse_Queue_Message_JSON')",
-                    "errors": "@variables('processingErrors')",
-                    "failed_at": "@utcNow()",
-                    "message_id": "@triggerBody()?['MessageId']"
-                  }
-                },
-                "Put_Message_DeadLetter_Queue": {
-                  "type": "ApiConnection",
-                  "runAfter": {
-                    "Compose_DeadLetter_Payload": ["Succeeded"]
-                  },
-                  "inputs": {
-                    "host": {
-                      "connection": {
-                        "name": "@parameters('$connections')['azurequeues']['connectionId']"
+
+                "For_Each_Feature": {
+                  "type": "Foreach",
+                  "foreach": "@body('Parse_Queue_Message')['features']",
+                  "runtimeConfiguration": { "concurrency": { "repetitions": 1 } },
+                  "actions": {
+
+                    "Scope_Feature_Processing": {
+                      "type": "Scope",
+                      "actions": {
+
+                        "API_Call_2_Variant_Value_Creation": {
+                          "type": "Http",
+                          "runAfter": {},
+                          "inputs": {
+                            "method": "POST",
+                            "uri": "@{parameters('variantValueCreationApiUrl')}/variant-values",
+                            "headers": {
+                              "Content-Type": "application/json",
+                              "x-api-key": "@parameters('apiKey')"
+                            },
+                            "body": {
+                              "feature_code":        "@items('For_Each_Feature')['feature_code']",
+                              "description_feature": "@items('For_Each_Feature')['description_feature']",
+                              "family_variant_id":   "@variables('familyVariantId')"
+                            }
+                          },
+                          "retryPolicy": {
+                            "type": "exponential",
+                            "count": 4,
+                            "interval": "PT10S",
+                            "minimumInterval": "PT10S",
+                            "maximumInterval": "PT1H"
+                          }
+                        },
+
+                        "Parse_VariantValue_Response": {
+                          "type": "ParseJson",
+                          "runAfter": { "API_Call_2_Variant_Value_Creation": ["Succeeded"] },
+                          "inputs": {
+                            "content": "@body('API_Call_2_Variant_Value_Creation')",
+                            "schema": {
+                              "type": "object",
+                              "properties": {
+                                "family_variant_value_id": { "type": "string" }
+                              },
+                              "required": ["family_variant_value_id"]
+                            }
+                          }
+                        },
+
+                        "PATCH_FamilyVariantValueId_To_DB": {
+                          "type": "Http",
+                          "runAfter": { "Parse_VariantValue_Response": ["Succeeded"] },
+                          "inputs": {
+                            "method": "PATCH",
+                            "uri": "@{parameters('dbPatchApiUrl')}/features/@{items('For_Each_Feature')['feature_code']}",
+                            "headers": {
+                              "Content-Type": "application/json",
+                              "x-api-key": "@parameters('apiKey')"
+                            },
+                            "body": {
+                              "family_variant_value_id": "@body('Parse_VariantValue_Response')['family_variant_value_id']",
+                              "family_variant_id":       "@variables('familyVariantId')",
+                              "updated_at":              "@utcNow()"
+                            }
+                          },
+                          "retryPolicy": {
+                            "type": "exponential",
+                            "count": 3,
+                            "interval": "PT5S",
+                            "minimumInterval": "PT5S",
+                            "maximumInterval": "PT30M"
+                          }
+                        },
+
+                        "Increment_SuccessCount": {
+                          "type": "IncrementVariable",
+                          "runAfter": { "PATCH_FamilyVariantValueId_To_DB": ["Succeeded"] },
+                          "inputs": { "name": "successCount", "value": 1 }
+                        }
                       }
                     },
-                    "method": "post",
-                    "path": "/v2/storageAccounts/@{encodeURIComponent(encodeURIComponent('AccountNameFromSettings'))}/queues/@{encodeURIComponent('variant-deadletter-queue')}/messages",
-                    "body": "@{base64(string(outputs('Compose_DeadLetter_Payload')))}"
-                  }
-                },
-                "Delete_Message_After_DeadLetter": {
-                  "type": "ApiConnection",
-                  "runAfter": {
-                    "Put_Message_DeadLetter_Queue": ["Succeeded"]
-                  },
-                  "inputs": {
-                    "host": {
-                      "connection": {
-                        "name": "@parameters('$connections')['azurequeues']['connectionId']"
+
+                    "Handle_Feature_Scope_Failure": {
+                      "type": "If",
+                      "runAfter": { "Scope_Feature_Processing": ["Failed", "TimedOut"] },
+                      "expression": {
+                        "and": [
+                          { "not": { "equals": ["@result('Scope_Feature_Processing')[0]['status']", "Succeeded"] } }
+                        ]
+                      },
+                      "actions": {
+                        "Compose_Feature_Error_Detail": {
+                          "type": "Compose",
+                          "inputs": {
+                            "feature_code":        "@items('For_Each_Feature')['feature_code']",
+                            "description_feature": "@items('For_Each_Feature')['description_feature']",
+                            "family_id":           "@body('Parse_Queue_Message')['family_id']",
+                            "family_variant_id":   "@variables('familyVariantId')",
+                            "failed_action":       "@result('Scope_Feature_Processing')[0]['name']",
+                            "http_status_code":    "@result('Scope_Feature_Processing')[0]['outputs']?['statusCode']",
+                            "response_body":       "@result('Scope_Feature_Processing')[0]['outputs']?['body']",
+                            "error_message":       "@result('Scope_Feature_Processing')[0]['error']?['message']",
+                            "failed_at":           "@utcNow()"
+                          }
+                        },
+                        "Append_Feature_Error": {
+                          "type": "AppendToArrayVariable",
+                          "runAfter": { "Compose_Feature_Error_Detail": ["Succeeded"] },
+                          "inputs": {
+                            "name": "featureErrors",
+                            "value": "@outputs('Compose_Feature_Error_Detail')"
+                          }
+                        }
+                      },
+                      "else": {
+                        "actions": {
+                          "Noop_Scope_Succeeded": {
+                            "type": "Compose",
+                            "inputs": "scope succeeded — no error action needed"
+                          }
+                        }
                       }
-                    },
-                    "method": "delete",
-                    "path": "/v2/storageAccounts/@{encodeURIComponent(encodeURIComponent('AccountNameFromSettings'))}/queues/@{encodeURIComponent('variant-processing-queue')}/messages/@{encodeURIComponent(triggerBody()?['MessageId'])}",
-                    "queries": {
-                      "popreceipt": "@triggerBody()?['PopReceipt']"
                     }
                   }
                 }
               },
+
               "else": {
                 "actions": {
-                  "Delete_Message_On_Success": {
-                    "type": "ApiConnection",
+                  "Compose_Variant_Creation_Failure": {
+                    "type": "Compose",
                     "inputs": {
-                      "host": {
-                        "connection": {
-                          "name": "@parameters('$connections')['azurequeues']['connectionId']"
-                        }
-                      },
-                      "method": "delete",
-                      "path": "/v2/storageAccounts/@{encodeURIComponent(encodeURIComponent('AccountNameFromSettings'))}/queues/@{encodeURIComponent('variant-processing-queue')}/messages/@{encodeURIComponent(triggerBody()?['MessageId'])}",
-                      "queries": {
-                        "popreceipt": "@triggerBody()?['PopReceipt']"
+                      "stage":      "Scope_Variant_Creation",
+                      "family_id":  "@body('Parse_Queue_Message')['family_id']",
+                      "error":      "@result('Scope_Variant_Creation')",
+                      "failed_at":  "@utcNow()",
+                      "message_id": "@triggerBody()?['MessageId']"
+                    }
+                  },
+                  "Terminate_Variant_Creation_Failed": {
+                    "type": "Terminate",
+                    "runAfter": { "Compose_Variant_Creation_Failure": ["Succeeded"] },
+                    "inputs": {
+                      "runStatus": "Failed",
+                      "runError": {
+                        "code": "VARIANT_CREATION_FAILED",
+                        "message": "@{string(outputs('Compose_Variant_Creation_Failure'))}"
                       }
                     }
                   }
@@ -409,53 +410,109 @@
               }
             },
 
-            "Scope_Handle_VariantCreation_Failure": {
-              "type": "Scope",
-              "runAfter": {
-                "API_Call_1_Variant_Creation": ["Failed", "TimedOut"]
+            "Evaluate_Feature_Processing_Results": {
+              "type": "If",
+              "runAfter": { "Check_Variant_Creation_Scope": ["Succeeded", "Failed"] },
+              "expression": {
+                "and": [
+                  { "greater": ["@length(variables('featureErrors'))", 0] }
+                ]
               },
               "actions": {
-                "Compose_VariantCreation_DeadLetter_Payload": {
+
+                "Compose_Partial_Failure_Summary": {
                   "type": "Compose",
                   "inputs": {
-                    "original_message": "@body('Parse_Queue_Message_JSON')",
-                    "failed_step": "Variant_Creation",
-                    "error": "@result('API_Call_1_Variant_Creation')",
-                    "failed_at": "@utcNow()",
-                    "message_id": "@triggerBody()?['MessageId']"
+                    "family_id":        "@body('Parse_Queue_Message')['family_id']",
+                    "family_variant_id": "@variables('familyVariantId')",
+                    "total_features":   "@length(body('Parse_Queue_Message')['features'])",
+                    "success_count":    "@variables('successCount')",
+                    "failed_count":     "@length(variables('featureErrors'))",
+                    "failed_features":  "@variables('featureErrors')",
+                    "message_id":       "@triggerBody()?['MessageId']",
+                    "summary_at":       "@utcNow()"
                   }
                 },
-                "Put_VariantCreation_Failure_To_DeadLetter": {
-                  "type": "ApiConnection",
-                  "runAfter": {
-                    "Compose_VariantCreation_DeadLetter_Payload": ["Succeeded"]
-                  },
+
+                "PATCH_Partial_Failure_Status_To_DB": {
+                  "type": "Http",
+                  "runAfter": { "Compose_Partial_Failure_Summary": ["Succeeded"] },
                   "inputs": {
-                    "host": {
-                      "connection": {
-                        "name": "@parameters('$connections')['azurequeues']['connectionId']"
-                      }
+                    "method": "PATCH",
+                    "uri": "@{parameters('dbPatchApiUrl')}/families/@{body('Parse_Queue_Message')['family_id']}/processing-status",
+                    "headers": {
+                      "Content-Type": "application/json",
+                      "x-api-key": "@parameters('apiKey')"
                     },
-                    "method": "post",
-                    "path": "/v2/storageAccounts/@{encodeURIComponent(encodeURIComponent('AccountNameFromSettings'))}/queues/@{encodeURIComponent('variant-deadletter-queue')}/messages",
-                    "body": "@{base64(string(outputs('Compose_VariantCreation_DeadLetter_Payload')))}"
-                  }
-                },
-                "Delete_Message_After_VariantCreation_Failure": {
-                  "type": "ApiConnection",
-                  "runAfter": {
-                    "Put_VariantCreation_Failure_To_DeadLetter": ["Succeeded"]
+                    "body": {
+                      "status":          "PARTIAL_FAILURE",
+                      "success_count":   "@variables('successCount')",
+                      "failed_count":    "@length(variables('featureErrors'))",
+                      "failed_features": "@variables('featureErrors')",
+                      "updated_at":      "@utcNow()"
+                    }
                   },
+                  "retryPolicy": { "type": "fixed", "count": 2, "interval": "PT5S" }
+                },
+
+                "Delete_Queue_Message_Partial_Failure": {
+                  "type": "ApiConnection",
+                  "runAfter": { "PATCH_Partial_Failure_Status_To_DB": ["Succeeded", "Failed"] },
                   "inputs": {
                     "host": {
-                      "connection": {
-                        "name": "@parameters('$connections')['azurequeues']['connectionId']"
-                      }
+                      "connection": { "name": "@parameters('$connections')['azurequeues']['connectionId']" }
                     },
                     "method": "delete",
-                    "path": "/v2/storageAccounts/@{encodeURIComponent(encodeURIComponent('AccountNameFromSettings'))}/queues/@{encodeURIComponent('variant-processing-queue')}/messages/@{encodeURIComponent(triggerBody()?['MessageId'])}",
-                    "queries": {
-                      "popreceipt": "@triggerBody()?['PopReceipt']"
+                    "path": "/v2/storageAccounts/@{encodeURIComponent(encodeURIComponent(parameters('storageAccountName')))}/queues/@{encodeURIComponent(parameters('queueName'))}/messages/@{encodeURIComponent(triggerBody()?['MessageId'])}",
+                    "queries": { "popreceipt": "@triggerBody()?['PopReceipt']" }
+                  }
+                },
+
+                "Terminate_Partial_Failure": {
+                  "type": "Terminate",
+                  "runAfter": { "Delete_Queue_Message_Partial_Failure": ["Succeeded"] },
+                  "inputs": {
+                    "runStatus": "Failed",
+                    "runError": {
+                      "code": "PARTIAL_FEATURE_FAILURE",
+                      "message": "@{string(outputs('Compose_Partial_Failure_Summary'))}"
+                    }
+                  }
+                }
+              },
+
+              "else": {
+                "actions": {
+
+                  "PATCH_Success_Status_To_DB": {
+                    "type": "Http",
+                    "inputs": {
+                      "method": "PATCH",
+                      "uri": "@{parameters('dbPatchApiUrl')}/families/@{body('Parse_Queue_Message')['family_id']}/processing-status",
+                      "headers": {
+                        "Content-Type": "application/json",
+                        "x-api-key": "@parameters('apiKey')"
+                      },
+                      "body": {
+                        "status":        "COMPLETED",
+                        "success_count": "@variables('successCount')",
+                        "failed_count":  0,
+                        "updated_at":    "@utcNow()"
+                      }
+                    },
+                    "retryPolicy": { "type": "fixed", "count": 2, "interval": "PT5S" }
+                  },
+
+                  "Delete_Queue_Message_Success": {
+                    "type": "ApiConnection",
+                    "runAfter": { "PATCH_Success_Status_To_DB": ["Succeeded"] },
+                    "inputs": {
+                      "host": {
+                        "connection": { "name": "@parameters('$connections')['azurequeues']['connectionId']" }
+                      },
+                      "method": "delete",
+                      "path": "/v2/storageAccounts/@{encodeURIComponent(encodeURIComponent(parameters('storageAccountName')))}/queues/@{encodeURIComponent(parameters('queueName'))}/messages/@{encodeURIComponent(triggerBody()?['MessageId'])}",
+                      "queries": { "popreceipt": "@triggerBody()?['PopReceipt']" }
                     }
                   }
                 }
@@ -465,6 +522,7 @@
           },
           "outputs": {}
         },
+
         "parameters": {
           "$connections": {
             "value": {
@@ -475,25 +533,16 @@
               }
             }
           },
-          "variantCreationApiUrl": {
-            "value": "[parameters('variantCreationApiUrl')]"
-          },
-          "variantValueCreationApiUrl": {
-            "value": "[parameters('variantValueCreationApiUrl')]"
-          },
-          "apiKey": {
-            "value": "[parameters('apiKey')]"
-          },
-          "queueName": {
-            "value": "[parameters('queueName')]"
-          },
-          "deadLetterQueueName": {
-            "value": "[parameters('deadLetterQueueName')]"
-          }
+          "variantCreationApiUrl":      { "value": "[parameters('variantCreationApiUrl')]" },
+          "variantValueCreationApiUrl": { "value": "[parameters('variantValueCreationApiUrl')]" },
+          "dbPatchApiUrl":              { "value": "[parameters('dbPatchApiUrl')]" },
+          "apiKey":                     { "value": "[parameters('apiKey')]" },
+          "queueName":                  { "value": "[parameters('queueName')]" }
         }
       }
     }
   ],
+
   "outputs": {
     "logicApp2ResourceId": {
       "type": "string",
